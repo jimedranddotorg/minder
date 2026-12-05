@@ -1,0 +1,8 @@
+minder (2.0.0-1) unstable; urgency=medium
+
+  * Soft-fork from choff/anbox-modules to Minder: replace legacy binder with
+    a freestanding C++17 core derived from Linux 7.3.7 binder and a C11 Linux
+    Kernel PAL producing minder.ko (MODULE_ALIAS("binder_linux")).
+  * Support Linux 6.1 LTS through 7.3+ (GCC and Clang kernels).
+
+ -- James Ed Randson <jimedrand@disroot.org>  Sat, 05 Dec 2026 12:00:00 +0000

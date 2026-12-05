@@ -1,0 +1,3 @@
+# Allow unprivileged containers / Android runtimes (Waydroid, etc.) to open Binder nodes.
+KERNEL=="binder|hwbinder|vndbinder", MODE="0666"
+SUBSYSTEM=="misc", KERNEL=="binder|hwbinder|vndbinder", MODE="0666"

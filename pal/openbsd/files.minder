@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Minder Binder IPC - OpenBSD config(8) device attachment snippet
+#
+# Copy pal/openbsd/*, include/*, core/* (plus built libminder_core.a) into
+# /usr/src/sys/dev/minder/ and include this fragment from /usr/src/sys/conf/files.
+
+pseudo-device	minder
+file	dev/minder/pal_openbsd.c		minder
+file	dev/minder/page_range_openbsd.c		minder
+file	dev/minder/minder_openbsd.c		minder
+
+# Add these options to your kernel config (e.g. sys/arch/amd64/conf/GENERIC):
+#   makeoptions	CPPFLAGS+="-I$S/dev/minder/include -I$S/dev/minder -DMINDER_KERNEL=1 -DMINDER_OS_OPENBSD=1"
+#   makeoptions	LIBMINDER="$S/dev/minder/libminder_core.a"

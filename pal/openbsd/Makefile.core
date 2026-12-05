@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Minder Binder IPC - OpenBSD Kernel Core Archive Builder (libminder_core.a)
+#
+# OpenBSD kernels link static pseudo-devices rather than external LKMs.
+# Build libminder_core.a with this Makefile, then link into the kernel build.
+
+MINDER_CXX?=	clang++
+AR?=		ar
+MINDER_CXX_INC!= ${MINDER_CXX} -print-file-name=include
+
+MACHINE_ARCH!=	uname -m
+.if ${MACHINE_ARCH} == "amd64"
+MINDER_ARCH_FLAGS= -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2
+.elif ${MACHINE_ARCH} == "arm64"
+MINDER_ARCH_FLAGS= -mgeneral-regs-only
+.else
+MINDER_ARCH_FLAGS=
+.endif
+
+MINDER_CXXFLAGS= \
+	-O2 \
+	${MINDER_ARCH_FLAGS} \
+	-std=gnu++17 \
+	-ffreestanding \
+	-fno-exceptions \
+	-fno-rtti \
+	-fno-threadsafe-statics \
+	-fno-use-cxa-atexit \
+	-fno-unwind-tables \
+	-fno-asynchronous-unwind-tables \
+	-fno-common \
+	-nostdinc \
+	-isystem ${MINDER_CXX_INC} \
+	-I../../include \
+	-I../../core \
+	-DMINDER_KERNEL=1 \
+	-DMINDER_OS_OPENBSD=1 \
+	-DMINDER_KERNEL_BUILD=1 \
+	-Wall -Wextra -Wno-unused-parameter
+
+MINDER_CORE_SRCS= \
+	../../core/debug.cpp \
+	../../core/stats.cpp \
+	../../core/work_item.cpp \
+	../../core/node.cpp \
+	../../core/context.cpp \
+	../../core/freeze.cpp \
+	../../core/allocation.cpp \
+	../../core/transaction.cpp \
+	../../core/process.cpp \
+	../../core/thread.cpp \
+	../../core/core_api.cpp
+
+MINDER_CORE_OBJS= ${MINDER_CORE_SRCS:T:R:S/$/.o/}
+
+all: libminder_core.a
+
+.for _src in ${MINDER_CORE_SRCS}
+${_src:T:R}.o: ${_src}
+	${MINDER_CXX} ${MINDER_CXXFLAGS} -c ${_src} -o ${.TARGET}
+.endfor
+
+libminder_core.a: ${MINDER_CORE_OBJS}
+	rm -f libminder_core.a
+	${AR} rcs libminder_core.a ${MINDER_CORE_OBJS}
+
+clean:
+	rm -f ${MINDER_CORE_OBJS} libminder_core.a

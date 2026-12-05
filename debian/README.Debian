@@ -1,0 +1,9 @@
+minder-dkms for Debian / Ubuntu
+================================
+
+This DKMS package compiles minder.ko (with MODULE_ALIAS("binder_linux"))
+for each installed Linux kernel headers tree using g++ (or clang++ when
+targeting Clang-built kernels).
+
+Boot-time loading is configured via /etc/modules-load.d/minder.conf and
+device permissions via /lib/udev/rules.d/99-minder-dkms.udev.

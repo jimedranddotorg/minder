@@ -1,0 +1,5 @@
+# rpmlint waivers for minder-kmp (openSUSE)
+addFilter("obsolete-not-provided")
+addFilter("suse-filelist-forbidden-systemd-userdirs")
+addFilter("devel-file-in-non-devel-package")
+addFilter("noarch-python-in-64bit-package")

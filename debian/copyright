@@ -1,0 +1,29 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: minder
+Source: https://github.com/jimedranddotorg/minder
+
+Files: include/* core/* pal/userspace/* tests/*
+Copyright: 2026 Minder Contributors
+License: GPL-2.0-only or BSD-3-Clause
+
+Files: pal/freebsd/* pal/netbsd/* pal/openbsd/* pal/dragonfly/*
+Copyright: 2026 Minder Contributors
+License: BSD-3-Clause
+
+Files: pal/linux/* Kbuild Makefile config/* scripts/*
+Copyright: 2026 Minder Contributors
+License: GPL-2.0-only
+
+Files: debian/*
+Copyright: 2016-2018 Simon Fels <morphis@gravedo.de>
+           2018 Shengjing Zhu <i@zhsj.me>
+           2026 Minder Contributors
+License: GPL-2.0-only
+
+License: GPL-2.0-only
+ On Debian systems, the complete text of the GNU General Public License
+ version 2 can be found in "/usr/share/common-licenses/GPL-2".
+
+License: BSD-3-Clause
+ On Debian systems, the complete text of the BSD 3-Clause license can be
+ found in "/usr/share/common-licenses/BSD".

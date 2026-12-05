@@ -1,0 +1,17 @@
+*.ko
+*.mod
+*.mod.c
+*.o
+*.a
+*.order
+*.symvers
+*.swp
+.*.cmd
+.tmp_versions/
+dist/
+*.tar.gz
+*.tar.xz
+*.tar.bz2
+tests/test_minder
+tests/test_minder_asan
+tests/test_minder_clang

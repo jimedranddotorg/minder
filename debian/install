@@ -1,0 +1,11 @@
+VERSION usr/src/minder-2.0.0/
+Kbuild usr/src/minder-2.0.0/
+Makefile usr/src/minder-2.0.0/
+dkms.conf usr/src/minder-2.0.0/
+LICENSE usr/src/minder-2.0.0/
+README.md usr/src/minder-2.0.0/
+include usr/src/minder-2.0.0/
+core usr/src/minder-2.0.0/
+config usr/src/minder-2.0.0/
+pal/linux usr/src/minder-2.0.0/pal/
+config/minder.conf etc/modules-load.d/

@@ -1,0 +1,277 @@
+name: Build BSD Kernel Packages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Minder version without leading v (e.g. 2.0.0)'
+        required: false
+        type: string
+        default: ''
+      ref:
+        description: 'Git ref or SHA to check out'
+        required: false
+        type: string
+        default: ''
+      build_freebsd:
+        description: 'Build FreeBSD .pkg'
+        required: false
+        type: boolean
+        default: true
+      build_dragonfly:
+        description: 'Build DragonFly BSD .pkg'
+        required: false
+        type: boolean
+        default: true
+      build_netbsd:
+        description: 'Build NetBSD .pkg and .tgz'
+        required: false
+        type: boolean
+        default: true
+      build_openbsd:
+        description: 'Build OpenBSD .pkg and .tgz'
+        required: false
+        type: boolean
+        default: true
+
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Minder version override (defaults to VERSION file)'
+        required: false
+        type: string
+        default: ''
+      ref:
+        description: 'Git ref or SHA to check out'
+        required: false
+        type: string
+        default: ''
+      build_freebsd:
+        description: 'Build FreeBSD .pkg'
+        required: false
+        type: boolean
+        default: true
+      build_dragonfly:
+        description: 'Build DragonFly BSD .pkg'
+        required: false
+        type: boolean
+        default: true
+      build_netbsd:
+        description: 'Build NetBSD .pkg and .tgz'
+        required: false
+        type: boolean
+        default: true
+      build_openbsd:
+        description: 'Build OpenBSD .pkg and .tgz'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  pkg-freebsd:
+    name: FreeBSD (.pkg)
+    if: ${{ inputs.build_freebsd != false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Build FreeBSD minder.ko & package .pkg
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          release: '14.2'
+          arch: x86_64
+          prepare: |
+            pkg install -y bash
+            rel="$(uname -r | sed 's/-p[0-9]*$//')"
+            if [ ! -f /usr/src/sys/conf/kmod.mk ]; then
+              mkdir -p /usr/src
+              fetch -o /tmp/src.txz "https://download.freebsd.org/releases/amd64/${rel}/src.txz"
+              tar -C / -xf /tmp/src.txz usr/src/sys
+              rm -f /tmp/src.txz
+            fi
+          run: |
+            set -eu
+            ver="${{ inputs.version }}"
+            if [ -z "${ver}" ]; then
+              ver="$(tr -d '[:space:]' < VERSION)"
+            else
+              bash ./scripts/set-version.sh "${ver}"
+            fi
+            (cd pal/freebsd && make -j"$(sysctl -n hw.ncpu)")
+            if nm -u pal/freebsd/minder.ko | grep -qE '__cxa_|_Zn|_Zd|_ZTV|_Unwind_|__gxx_'; then
+              echo "Forbidden C++ runtime symbol in FreeBSD minder.ko" >&2
+              exit 1
+            fi
+            if readelf -S pal/freebsd/minder.ko | grep -qE '\.init_array|\.ctors|\.eh_frame'; then
+              echo "Forbidden ELF section in FreeBSD minder.ko" >&2
+              exit 1
+            fi
+            mkdir -p out-bsd
+            bash ./packaging/bsd/build-bsd-pkg.sh freebsd \
+              --version "${ver}" \
+              --ko pal/freebsd/minder.ko \
+              --outdir out-bsd
+            pkg info -F out-bsd/*.pkg
+
+      - name: Upload FreeBSD .pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: bsd-pkg-freebsd
+          path: out-bsd/*.pkg
+
+  pkg-dragonfly:
+    name: DragonFly BSD (.pkg)
+    if: ${{ inputs.build_dragonfly != false }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Build DragonFly BSD minder.ko & package .pkg
+        uses: vmactions/dragonflybsd-vm@v1
+        with:
+          usesh: true
+          release: '6.4'
+          prepare: |
+            pkg install -y bash
+            if [ ! -f /usr/src/sys/conf/kmod.mk ]; then
+              git clone --depth 1 --branch DragonFly_RELEASE_6_4 https://git.dragonflybsd.org/dragonfly.git /tmp/dfsrc || true
+              if [ -d /tmp/dfsrc/sys ]; then
+                mkdir -p /usr/src
+                mv /tmp/dfsrc/sys /usr/src/sys
+              fi
+              rm -rf /tmp/dfsrc
+            fi
+          run: |
+            set -eu
+            ver="${{ inputs.version }}"
+            if [ -z "${ver}" ]; then
+              ver="$(tr -d '[:space:]' < VERSION)"
+            else
+              bash ./scripts/set-version.sh "${ver}"
+            fi
+            (cd pal/dragonfly && make -j"$(sysctl -n hw.ncpu)")
+            if nm -u pal/dragonfly/minder.ko | grep -qE '__cxa_|_Zn|_Zd|_ZTV|_Unwind_|__gxx_'; then
+              echo "Forbidden C++ runtime symbol in DragonFly minder.ko" >&2
+              exit 1
+            fi
+            mkdir -p out-bsd
+            bash ./packaging/bsd/build-bsd-pkg.sh dragonfly \
+              --version "${ver}" \
+              --ko pal/dragonfly/minder.ko \
+              --outdir out-bsd
+            pkg info -F out-bsd/*.pkg
+
+      - name: Upload DragonFly BSD .pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: bsd-pkg-dragonfly
+          path: out-bsd/*.pkg
+
+  pkg-netbsd:
+    name: NetBSD (.pkg / .tgz)
+    if: ${{ inputs.build_netbsd != false }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Build NetBSD minder.kmod & package .pkg/.tgz
+        uses: vmactions/netbsd-vm@v1
+        with:
+          usesh: true
+          release: '10.1'
+          prepare: |
+            pkgin -y install bash || pkg_add bash || true
+            if [ ! -f /usr/src/sys/sys/param.h ]; then
+              ftp -o /tmp/syssrc.tgz "https://cdn.netbsd.org/pub/NetBSD/NetBSD-10.1/source/sets/syssrc.tgz"
+              tar -C / -xzf /tmp/syssrc.tgz
+              rm -f /tmp/syssrc.tgz
+            fi
+          run: |
+            set -eu
+            ver="${{ inputs.version }}"
+            if [ -z "${ver}" ]; then
+              ver="$(tr -d '[:space:]' < VERSION)"
+            else
+              bash ./scripts/set-version.sh "${ver}"
+            fi
+            export BSDSRCDIR=/usr/src
+            (cd pal/netbsd && make -j"$(sysctl -n hw.ncpu)")
+            if nm -u pal/netbsd/minder.kmod | grep -qE '__cxa_|_Zn|_Zd|_ZTV|_Unwind_|__gxx_'; then
+              echo "Forbidden C++ runtime symbol in NetBSD minder.kmod" >&2
+              exit 1
+            fi
+            mkdir -p out-bsd
+            bash ./packaging/bsd/build-bsd-pkg.sh netbsd \
+              --version "${ver}" \
+              --kmod pal/netbsd/minder.kmod \
+              --outdir out-bsd
+            pkg_info out-bsd/*.tgz
+
+      - name: Upload NetBSD .pkg & .tgz
+        uses: actions/upload-artifact@v4
+        with:
+          name: bsd-pkg-netbsd
+          path: |
+            out-bsd/*.pkg
+            out-bsd/*.tgz
+
+  pkg-openbsd:
+    name: OpenBSD (.pkg / .tgz)
+    if: ${{ inputs.build_openbsd != false }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Build OpenBSD libminder_core.a & package .pkg/.tgz
+        uses: vmactions/openbsd-vm@v1
+        with:
+          usesh: true
+          release: '7.6'
+          prepare: |
+            pkg_add bash
+          run: |
+            set -eu
+            ver="${{ inputs.version }}"
+            if [ -z "${ver}" ]; then
+              ver="$(tr -d '[:space:]' < VERSION)"
+            else
+              bash ./scripts/set-version.sh "${ver}"
+            fi
+            (cd pal/openbsd && make -f Makefile.core)
+            if nm -u pal/openbsd/libminder_core.a | grep -qE '__cxa_|_Zn|_Zd|_ZTV|_Unwind_|__gxx_'; then
+              echo "Forbidden C++ runtime symbol in OpenBSD libminder_core.a" >&2
+              exit 1
+            fi
+            if readelf -S pal/openbsd/libminder_core.a | grep -qE '\.init_array|\.ctors|\.eh_frame'; then
+              echo "Forbidden ELF section in OpenBSD libminder_core.a" >&2
+              exit 1
+            fi
+            mkdir -p out-bsd
+            bash ./packaging/bsd/build-bsd-pkg.sh openbsd \
+              --version "${ver}" \
+              --archive pal/openbsd/libminder_core.a \
+              --outdir out-bsd
+            pkg_info out-bsd/*.tgz
+
+      - name: Upload OpenBSD .pkg & .tgz
+        uses: actions/upload-artifact@v4
+        with:
+          name: bsd-pkg-openbsd
+          path: |
+            out-bsd/*.pkg
+            out-bsd/*.tgz

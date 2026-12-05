@@ -1,0 +1,31 @@
+Source: minder
+Section: kernel
+Priority: optional
+Maintainer: James Ed Randson <jimedrand@disroot.org>
+Build-Depends:
+ debhelper (>= 11~),
+ dkms,
+Standards-Version: 4.6.2
+Homepage: https://github.com/jimedranddotorg/minder
+Vcs-Browser: https://github.com/jimedranddotorg/minder
+Vcs-Git: https://github.com/jimedranddotorg/minder.git
+
+Package: minder-dkms
+Architecture: all
+Depends:
+ ${misc:Depends},
+ dkms,
+ g++,
+ make,
+Provides:
+ anbox-modules-dkms,
+ binder-dkms,
+Conflicts:
+ anbox-modules-dkms,
+Replaces:
+ anbox-modules-dkms,
+Description: Minder C++17 Android Binder IPC kernel module (DKMS)
+ Clean-room freestanding C++17 Binder IPC engine derived from Linux 7.3.7
+ binder paired with a pure C11 Linux Kernel Platform Abstraction Layer.
+ Builds minder.ko (with MODULE_ALIAS("binder_linux")) via DKMS for Linux
+ kernels 6.1 through 7.3+.

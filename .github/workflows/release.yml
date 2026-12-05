@@ -1,0 +1,315 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      release_number:
+        description: 'Release number without leading v (e.g. 2.0.0, 2.0.1). Leave blank to auto-bump via bump.'
+        required: false
+        type: string
+        default: ''
+      bump:
+        description: 'Version mode when release_number is omitted (custom requires release_number)'
+        required: false
+        type: choice
+        options:
+          - custom
+          - patch
+          - minor
+          - major
+          - current
+        default: custom
+      commit_and_tag:
+        description: 'Sync version files, commit [skip ci] to branch, and push bare git tag'
+        required: false
+        type: boolean
+        default: true
+      draft:
+        description: 'Create GitHub Release as draft'
+        required: false
+        type: boolean
+        default: false
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        type: boolean
+        default: false
+      include_gaming_kernels:
+        description: 'Build CachyOS, XanMod, and Liquorix kmod tarballs'
+        required: false
+        type: boolean
+        default: true
+      include_upstream_multiarch:
+        description: 'Build kernel.org LTS/mainline multi-arch kmod tarballs'
+        required: false
+        type: boolean
+        default: true
+      include_bsd_packages:
+        description: 'Build BSD .pkg / .tgz packages via QEMU VMs'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  prepare-source:
+    name: Prepare Source & Verify Gate
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.prep.outputs.version }}
+      release_ref: ${{ steps.prep.outputs.release_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make xz-utils tar shellcheck
+
+      - name: Resolve release number, sync files, test & tag
+        id: prep
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            ver="${GITHUB_REF_NAME}"
+            ./scripts/release-helper.sh next-version --input "${ver}" >/dev/null
+          else
+            ver="$(./scripts/release-helper.sh next-version \
+              --bump "${{ inputs.bump || 'custom' }}" \
+              --input "${{ inputs.release_number || '' }}")"
+          fi
+
+          ./scripts/set-version.sh "${ver}"
+          make test
+          bash -n INSTALL.sh UNINSTALL.sh scripts/*.sh packaging/tarball/*.sh packaging/bsd/*.sh
+          shellcheck INSTALL.sh UNINSTALL.sh scripts/*.sh packaging/tarball/*.sh packaging/bsd/*.sh
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.commit_and_tag }}" = "true" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if [ "${GITHUB_REF_TYPE:-branch}" = "branch" ] && [ -n "$(git status --porcelain)" ]; then
+              git add -A
+              git commit -m "chore(release): ${ver} [skip ci]"
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            fi
+            if ! git rev-parse -q --verify "refs/tags/${ver}" >/dev/null; then
+              git tag -a "${ver}" -m "Minder ${ver}"
+              git push origin "refs/tags/${ver}"
+            fi
+          fi
+
+          ./scripts/release-helper.sh source "${ver}" out-source
+          echo "version=${ver}" >> "${GITHUB_OUTPUT}"
+          echo "release_ref=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload raw source tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-tarballs
+          path: out-source/minder-*.tar.*
+
+  build-kmods:
+    name: Build Prebuilt Hybrid Kernel Module Tarballs
+    needs: prepare-source
+    uses: ./.github/workflows/build-kmod.yml
+    with:
+      version: ${{ needs.prepare-source.outputs.version }}
+      ref: ${{ needs.prepare-source.outputs.release_ref }}
+      build_runner_kernels: true
+      build_distro_containers: true
+      build_gaming_kernels: ${{ github.event_name != 'workflow_dispatch' || inputs.include_gaming_kernels }}
+      build_upstream_multiarch: ${{ github.event_name != 'workflow_dispatch' || inputs.include_upstream_multiarch }}
+
+  build-bsd:
+    name: Build BSD Packages (.pkg / .tgz)
+    needs: prepare-source
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_bsd_packages }}
+    uses: ./.github/workflows/build-bsd.yml
+    with:
+      version: ${{ needs.prepare-source.outputs.version }}
+      ref: ${{ needs.prepare-source.outputs.release_ref }}
+
+  build-deb:
+    name: Build Debian / Ubuntu (.deb + .dsc)
+    needs: prepare-source
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-source.outputs.release_ref }}
+
+      - name: Install Debian packaging toolchain
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y build-essential debhelper dkms dpkg-dev devscripts fakeroot g++ make xz-utils
+
+      - name: Build minder-dkms deb & source package
+        run: |
+          set -euo pipefail
+          ./scripts/set-version.sh "${{ needs.prepare-source.outputs.version }}"
+          ./scripts/release-helper.sh deb out-deb
+
+      - name: Upload Debian artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-packages
+          path: |
+            out-deb/*.deb
+            out-deb/*.dsc
+            out-deb/minder_*.tar.xz
+
+  build-rpm:
+    name: Build RPM (${{ matrix.name }})
+    needs: prepare-source
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: generic
+            image: rockylinux:9
+            flavor: generic
+            tag: generic
+            srpm_only: false
+          - name: opensuse-dkms
+            image: opensuse/tumbleweed
+            flavor: opensuse-dkms
+            tag: opensuse
+            srpm_only: false
+          - name: opensuse-kmp
+            image: opensuse/tumbleweed
+            flavor: opensuse-kmp
+            tag: opensuse
+            srpm_only: false
+          - name: altlinux
+            image: registry.altlinux.org/alt/alt:sisyphus
+            flavor: altlinux
+            tag: altlinux
+            srpm_only: false
+          - name: pclinuxos
+            image: rockylinux:9
+            flavor: pclinuxos
+            tag: ''
+            srpm_only: false
+          - name: mageia
+            image: mageia:9
+            flavor: mandriva-family
+            tag: mageia
+            srpm_only: false
+          - name: openmandriva
+            image: openmandriva/cooker
+            flavor: mandriva-family
+            tag: openmandriva
+            srpm_only: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-source.outputs.release_ref }}
+
+      - name: Install RPM build dependencies
+        run: |
+          set -euo pipefail
+          case "${{ matrix.name }}" in
+            generic|pclinuxos)
+              dnf install -y rpm-build tar gzip xz make
+              ;;
+            opensuse-dkms)
+              zypper --non-interactive refresh
+              zypper --non-interactive install -y rpm-build tar gzip xz
+              ;;
+            opensuse-kmp)
+              zypper --non-interactive refresh
+              zypper --non-interactive install -y rpm-build kernel-syms kernel-default-devel gcc gcc-c++ make kmod tar gzip xz binutils
+              ;;
+            altlinux)
+              apt-get update
+              apt-get install -y rpm-build rpm-build-kernel tar bzip2 gzip xz
+              ;;
+            mageia|openmandriva)
+              dnf install -y rpm-build tar gzip xz
+              ;;
+          esac
+
+      - name: Build RPM & SRPM packages
+        run: |
+          set -euo pipefail
+          ver="${{ needs.prepare-source.outputs.version }}"
+          ./scripts/set-version.sh "${ver}"
+          extra_args=()
+          [ -n "${{ matrix.tag }}" ] && extra_args+=(--distro-tag "${{ matrix.tag }}")
+          [ "${{ matrix.srpm_only }}" = "true" ] && extra_args+=(--srpm-only)
+          ./scripts/release-helper.sh rpm "${{ matrix.flavor }}" out-rpm "${extra_args[@]}" --version "${ver}"
+
+          if [ "${{ matrix.name }}" = "altlinux" ]; then
+            tmp_alt="$(mktemp -d)"
+            mkdir -p "${tmp_alt}/"{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+            cp -f "dist/minder-${ver}.tar.gz" "${tmp_alt}/SOURCES/"
+            rpmbuild --define "_topdir ${tmp_alt}" -bs \
+              --define 'flavour un-def' --define 'kversion 6.12.0' \
+              --define 'krelease alt1' --define 'kcode 396288' \
+              src-rpm/altlinux/kernel-modules-minder.spec
+            for f in "${tmp_alt}/SRPMS/"*.src.rpm; do
+              [ -f "$f" ] && cp -f "$f" "out-rpm/$(basename "${f%.src.rpm}").altlinux.src.rpm"
+            done
+            rm -rf "${tmp_alt}"
+          fi
+
+      - name: Upload RPM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpm-packages-${{ matrix.name }}
+          path: out-rpm/*.rpm
+
+  publish-release:
+    name: Attest & Publish GitHub Release
+    needs: [prepare-source, build-kmods, build-bsd, build-deb, build-rpm]
+    if: ${{ always() && needs.prepare-source.result == 'success' && needs.build-kmods.result != 'failure' && needs.build-kmods.result != 'cancelled' && needs.build-bsd.result != 'failure' && needs.build-bsd.result != 'cancelled' && needs.build-deb.result != 'failure' && needs.build-deb.result != 'cancelled' && needs.build-rpm.result != 'failure' && needs.build-rpm.result != 'cancelled' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-source.outputs.release_ref }}
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & release notes
+        run: |
+          set -euo pipefail
+          ver="${{ needs.prepare-source.outputs.version }}"
+          ./scripts/release-helper.sh checksums release-assets
+          ./scripts/release-helper.sh notes "${ver}" release-assets release-notes.md
+          ls -lh release-assets
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare-source.outputs.version }}
+          name: Minder ${{ needs.prepare-source.outputs.version }}
+          body_path: release-notes.md
+          draft: ${{ inputs.draft || false }}
+          prerelease: ${{ inputs.prerelease || false }}
+          generate_release_notes: true
+          files: |
+            release-assets/*

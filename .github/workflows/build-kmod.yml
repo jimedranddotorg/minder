@@ -1,0 +1,526 @@
+name: Build Kernel Modules
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Minder version without leading v (e.g. 2.0.0)'
+        required: false
+        type: string
+        default: ''
+      ref:
+        description: 'Git ref or SHA to check out'
+        required: false
+        type: string
+        default: ''
+      build_runner_kernels:
+        description: 'Build against GitHub runner native kernels (x86_64 & arm64)'
+        required: false
+        type: boolean
+        default: true
+      build_distro_containers:
+        description: 'Build against distribution header containers'
+        required: false
+        type: boolean
+        default: true
+      build_gaming_kernels:
+        description: 'Build against CachyOS, XanMod, and Liquorix kernels'
+        required: false
+        type: boolean
+        default: true
+      build_upstream_multiarch:
+        description: 'Build against kernel.org LTS/mainline trees across modern architectures'
+        required: false
+        type: boolean
+        default: true
+      upstream_kernels:
+        description: 'Comma-separated kernel.org series (6.1,6.6,6.12,latest)'
+        required: false
+        type: string
+        default: '6.1,6.6,6.12,latest'
+
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Minder version override (defaults to VERSION file)'
+        required: false
+        type: string
+        default: ''
+      ref:
+        description: 'Git ref or SHA to check out (defaults to current branch)'
+        required: false
+        type: string
+        default: ''
+      build_runner_kernels:
+        description: 'Build against GitHub runner native kernels (x86_64 & arm64)'
+        required: false
+        type: boolean
+        default: true
+      build_distro_containers:
+        description: 'Build against distribution header containers'
+        required: false
+        type: boolean
+        default: true
+      build_gaming_kernels:
+        description: 'Build against CachyOS, XanMod, and Liquorix kernels'
+        required: false
+        type: boolean
+        default: true
+      build_upstream_multiarch:
+        description: 'Build against kernel.org LTS/mainline trees across modern architectures'
+        required: false
+        type: boolean
+        default: true
+      upstream_kernels:
+        description: 'Comma-separated kernel.org series (e.g. 6.1,6.6,6.12,latest)'
+        required: false
+        type: string
+        default: '6.1,6.6,6.12,latest'
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-meta:
+    name: Resolve Build Metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      k61: ${{ steps.korg.outputs.k61 }}
+      k66: ${{ steps.korg.outputs.k66 }}
+      k612: ${{ steps.korg.outputs.k612 }}
+      klatest: ${{ steps.korg.outputs.klatest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Resolve version without leading v
+        id: ver
+        run: |
+          set -euo pipefail
+          req="${{ inputs.version }}"
+          if [ -n "${req}" ]; then
+            ./scripts/set-version.sh "${req}"
+          fi
+          ver="$(tr -d '[:space:]' < VERSION)"
+          echo "version=${ver}" >> "${GITHUB_OUTPUT}"
+
+      - name: Resolve kernel.org series versions
+        id: korg
+        run: |
+          python3 - <<'PY' >> "${GITHUB_OUTPUT}"
+          import json, re, urllib.request
+
+          fallback = {
+              "6.1": "6.1.132",
+              "6.6": "6.6.85",
+              "6.12": "6.12.20",
+              "latest": "6.14",
+          }
+          resolved = dict(fallback)
+          try:
+              with urllib.request.urlopen("https://www.kernel.org/releases.json", timeout=15) as r:
+                  data = json.load(r)
+              releases = data.get("releases", [])
+              latest_stable = None
+              for rel in releases:
+                  ver = rel.get("version", "")
+                  moniker = rel.get("moniker", "")
+                  if moniker == "stable" and re.match(r"^\d+\.\d+(\.\d+)?$", ver) and latest_stable is None:
+                      latest_stable = ver
+                  for prefix in ("6.1.", "6.6.", "6.12."):
+                      if ver.startswith(prefix) and re.match(r"^\d+\.\d+\.\d+$", ver):
+                          if resolved[prefix[:-1]] == fallback[prefix[:-1]]:
+                              resolved[prefix[:-1]] = ver
+              if latest_stable:
+                  resolved["latest"] = latest_stable
+          except Exception as exc:
+              print(f"kernel.org lookup failed, using fallback ({exc})")
+
+          print(f"k61={resolved['6.1']}")
+          print(f"k66={resolved['6.6']}")
+          print(f"k612={resolved['6.12']}")
+          print(f"klatest={resolved['latest']}")
+          PY
+
+  kmod-runner-native:
+    name: Runner Kernel (${{ matrix.arch }})
+    needs: resolve-meta
+    if: ${{ inputs.build_runner_kernels != false }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install headers and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc g++ kmod binutils xz-utils "linux-headers-$(uname -r)"
+
+      - name: Sync version and build hybrid tarball
+        run: |
+          set -euo pipefail
+          ./scripts/set-version.sh "${{ needs.resolve-meta.outputs.version }}"
+          ./scripts/release-helper.sh kmod \
+            --kdir "/lib/modules/$(uname -r)/build" \
+            --target "ubuntu-runner" \
+            --arch "${{ matrix.arch }}" \
+            --compiler gcc \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --outdir out-kmod \
+            --formats xz,gz
+
+      - name: Upload runner kmod tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmod-runner-${{ matrix.arch }}
+          path: out-kmod/*.tar.*
+
+  kmod-distro-containers:
+    name: Distro Headers (${{ matrix.target }})
+    needs: resolve-meta
+    if: ${{ inputs.build_distro_containers != false }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: ubuntu-24.04
+            family: debian
+            image: ubuntu:24.04
+            pkg: linux-headers-generic
+            compiler: gcc
+          - target: debian-12
+            family: debian
+            image: debian:bookworm
+            pkg: linux-headers-amd64
+            compiler: gcc
+          - target: debian-13
+            family: debian
+            image: debian:trixie
+            pkg: linux-headers-amd64
+            compiler: gcc
+          - target: opensuse-leap-15.6
+            family: suse
+            image: opensuse/leap:15.6
+            pkg: kernel-default-devel
+            compiler: gcc
+          - target: opensuse-tumbleweed
+            family: suse
+            image: opensuse/tumbleweed
+            pkg: kernel-default-devel
+            compiler: gcc
+          - target: altlinux-sisyphus
+            family: alt
+            image: registry.altlinux.org/alt/alt:sisyphus
+            pkg: kernel-headers-modules-un-def
+            compiler: gcc
+          - target: mageia-9
+            family: mageia
+            image: mageia:9
+            pkg: kernel-desktop-devel
+            compiler: gcc
+          - target: openmandriva-cooker-clang
+            family: openmandriva
+            image: openmandriva/cooker
+            pkg: kernel-desktop-devel
+            compiler: clang
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install distro kernel headers and C++17 toolchain
+        run: |
+          set -euo pipefail
+          case "${{ matrix.family }}" in
+            debian)
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y "${{ matrix.pkg }}" build-essential gcc g++ make kmod bc flex bison libelf-dev libssl-dev xz-utils
+              ;;
+            suse)
+              zypper --non-interactive refresh
+              zypper --non-interactive install -y "${{ matrix.pkg }}" gcc gcc-c++ make kmod binutils tar gzip xz
+              ;;
+            alt)
+              apt-get update
+              apt-get install -y "${{ matrix.pkg }}" gcc gcc-c++ make kmod binutils tar gzip xz
+              ;;
+            mageia)
+              dnf install -y "${{ matrix.pkg }}" gcc gcc-c++ make kmod binutils tar gzip xz elfutils-libelf-devel
+              ;;
+            openmandriva)
+              dnf install -y "${{ matrix.pkg }}" clang llvm lld gcc gcc-c++ make kmod binutils tar gzip xz elfutils-devel
+              ;;
+          esac
+
+      - name: Build minder.ko and package hybrid tarball
+        run: |
+          set -euo pipefail
+          ./scripts/set-version.sh "${{ needs.resolve-meta.outputs.version }}"
+          kdir=""
+          for cand in /lib/modules/*/build /usr/src/linux-*-*/ /usr/src/kernels/*/; do
+            [ -d "${cand}" ] || continue
+            if [ -f "${cand}/Makefile" ] || [ -f "${cand}/Kbuild" ]; then
+              kdir="${cand%/}"
+              break
+            fi
+          done
+          if [ -z "${kdir}" ]; then
+            echo "error: no kernel build directory found in ${{ matrix.target }}" >&2
+            exit 1
+          fi
+          extra_args=(--compiler "${{ matrix.compiler }}")
+          if [ "${{ matrix.compiler }}" = "clang" ] || grep -q '^CONFIG_CC_IS_CLANG=y' "${kdir}/.config" 2>/dev/null; then
+            extra_args=(--llvm --compiler clang)
+          fi
+          ./scripts/release-helper.sh kmod \
+            --kdir "${kdir}" \
+            --target "${{ matrix.target }}" \
+            --arch x86_64 \
+            "${extra_args[@]}" \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --outdir out-kmod \
+            --formats xz
+
+      - name: Upload distro kmod tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmod-distro-${{ matrix.target }}
+          path: out-kmod/*.tar.xz
+
+  kmod-gaming-kernels:
+    name: Gaming / Low-Latency Kernel (${{ matrix.target }})
+    needs: resolve-meta
+    if: ${{ inputs.build_gaming_kernels != false }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: cachyos
+            image: archlinux:latest
+            compiler: clang
+          - target: xanmod
+            image: ubuntu:24.04
+            compiler: gcc
+          - target: liquorix
+            image: debian:bookworm
+            compiler: gcc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Install gaming kernel headers
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            cachyos)
+              pacman -Sy --noconfirm archlinux-keyring curl
+              pacman-key --init
+              pacman-key --recv-keys F3B607488DB35A47 --keyserver keyserver.ubuntu.com
+              pacman-key --lsign-key F3B607488DB35A47
+              repo_url="https://mirror.cachyos.org/repo/x86_64/cachyos"
+              idx_html="$(curl -fsSL "${repo_url}/")"
+              for pkg in cachyos-keyring cachyos-mirrorlist; do
+                fname="$(printf '%s' "${idx_html}" | grep -oE "${pkg}-[0-9][^\"<>]*-any\\.pkg\\.tar\\.zst" | grep -v '\\.sig' | head -n 1 || true)"
+                [ -n "${fname}" ] && pacman -U --noconfirm "${repo_url}/${fname}"
+              done
+              printf '[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n' >> /etc/pacman.conf
+              pacman -Syu --noconfirm linux-cachyos-headers clang llvm lld gcc make kmod xz
+              ;;
+            xanmod)
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y ca-certificates curl gnupg build-essential gcc g++ make kmod bc xz-utils
+              curl -fsSL https://dl.xanmod.org/archive.key | gpg --dearmor -o /usr/share/keyrings/xanmod-archive-keyring.gpg
+              echo 'deb [signed-by=/usr/share/keyrings/xanmod-archive-keyring.gpg] https://deb.xanmod.org releases main' > /etc/apt/sources.list.d/xanmod-release.list
+              apt-get update
+              apt-get install -y linux-headers-xanmod1
+              ;;
+            liquorix)
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y ca-certificates curl gpg build-essential gcc g++ make kmod bc xz-utils
+              curl -fsSL https://liquorix.net/liquorix-keyring.gpg -o /usr/share/keyrings/liquorix-keyring.gpg
+              echo 'deb [signed-by=/usr/share/keyrings/liquorix-keyring.gpg] https://liquorix.net/debian bookworm main' > /etc/apt/sources.list.d/liquorix.list
+              apt-get update
+              apt-get install -y linux-headers-liquorix-amd64
+              ;;
+          esac
+
+      - name: Build minder.ko and package hybrid tarball
+        run: |
+          set -euo pipefail
+          ./scripts/set-version.sh "${{ needs.resolve-meta.outputs.version }}"
+          kdir="$(ls -d /lib/modules/*/build 2>/dev/null | head -n 1)"
+          if [ -z "${kdir}" ]; then
+            echo "error: gaming kernel headers not found" >&2
+            exit 1
+          fi
+          extra_args=(--compiler "${{ matrix.compiler }}")
+          if grep -q '^CONFIG_CC_IS_CLANG=y' "${kdir}/.config" 2>/dev/null; then
+            extra_args=(--llvm --compiler clang)
+          fi
+          ./scripts/release-helper.sh kmod \
+            --kdir "${kdir}" \
+            --target "${{ matrix.target }}" \
+            --arch x86_64 \
+            "${extra_args[@]}" \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --outdir out-kmod \
+            --formats xz
+
+      - name: Upload gaming kernel kmod tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmod-gaming-${{ matrix.target }}
+          path: out-kmod/*.tar.xz
+
+  kmod-upstream-multiarch:
+    name: Upstream ${{ matrix.series }} (${{ matrix.arch_slug }})
+    needs: resolve-meta
+    if: ${{ inputs.build_upstream_multiarch != false }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # LTS + Latest primary architectures (x86_64, arm64)
+          - { series: '6.1', arch_slug: x86_64, karch: x86_64, defconfig: x86_64_defconfig, cc_pkg: 'gcc g++', cross: '', llvm: false }
+          - { series: '6.1', arch_slug: arm64, karch: arm64, defconfig: defconfig, cc_pkg: 'gcc-aarch64-linux-gnu g++-aarch64-linux-gnu', cross: 'aarch64-linux-gnu-', llvm: false }
+          - { series: '6.6', arch_slug: x86_64, karch: x86_64, defconfig: x86_64_defconfig, cc_pkg: 'gcc g++', cross: '', llvm: false }
+          - { series: '6.6', arch_slug: arm64, karch: arm64, defconfig: defconfig, cc_pkg: 'gcc-aarch64-linux-gnu g++-aarch64-linux-gnu', cross: 'aarch64-linux-gnu-', llvm: false }
+          - { series: '6.12', arch_slug: x86_64, karch: x86_64, defconfig: x86_64_defconfig, cc_pkg: 'gcc g++', cross: '', llvm: false }
+          - { series: '6.12', arch_slug: arm64, karch: arm64, defconfig: defconfig, cc_pkg: 'gcc-aarch64-linux-gnu g++-aarch64-linux-gnu', cross: 'aarch64-linux-gnu-', llvm: false }
+          - { series: 'latest', arch_slug: x86_64, karch: x86_64, defconfig: x86_64_defconfig, cc_pkg: 'gcc g++', cross: '', llvm: false }
+          - { series: 'latest', arch_slug: arm64, karch: arm64, defconfig: defconfig, cc_pkg: 'gcc-aarch64-linux-gnu g++-aarch64-linux-gnu', cross: 'aarch64-linux-gnu-', llvm: false }
+
+          # Extended Clang + modern architectures on 6.12 LTS & latest
+          - { series: '6.12', arch_slug: x86_64-clang, karch: x86_64, defconfig: x86_64_defconfig, cc_pkg: 'clang llvm lld', cross: '', llvm: true }
+          - { series: '6.12', arch_slug: riscv64, karch: riscv, defconfig: defconfig, cc_pkg: 'gcc-riscv64-linux-gnu g++-riscv64-linux-gnu', cross: 'riscv64-linux-gnu-', llvm: false }
+          - { series: '6.12', arch_slug: s390x, karch: s390, defconfig: defconfig, cc_pkg: 'gcc-s390x-linux-gnu g++-s390x-linux-gnu', cross: 's390x-linux-gnu-', llvm: false }
+          - { series: '6.12', arch_slug: ppc64le, karch: powerpc, defconfig: ppc64le_defconfig, cc_pkg: 'gcc-powerpc64le-linux-gnu g++-powerpc64le-linux-gnu', cross: 'powerpc64le-linux-gnu-', llvm: false }
+          - { series: '6.12', arch_slug: ppc64, karch: powerpc, defconfig: ppc64_defconfig, cc_pkg: 'gcc-powerpc64-linux-gnu g++-powerpc64-linux-gnu', cross: 'powerpc64-linux-gnu-', llvm: false }
+          - { series: '6.12', arch_slug: loongarch64, karch: loongarch, defconfig: loongson3_defconfig, cc_pkg: 'clang llvm lld', cross: '', llvm: true }
+          - { series: '6.12', arch_slug: armv7l, karch: arm, defconfig: multi_v7_defconfig, cc_pkg: 'gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf', cross: 'arm-linux-gnueabihf-', llvm: false }
+          - { series: '6.12', arch_slug: mips64el, karch: mips, defconfig: malta_defconfig, cc_pkg: 'gcc-mips64el-linux-gnuabi64 g++-mips64el-linux-gnuabi64', cross: 'mips64el-linux-gnuabi64-', llvm: false }
+
+          - { series: 'latest', arch_slug: x86_64-clang, karch: x86_64, defconfig: x86_64_defconfig, cc_pkg: 'clang llvm lld', cross: '', llvm: true }
+          - { series: 'latest', arch_slug: riscv64, karch: riscv, defconfig: defconfig, cc_pkg: 'gcc-riscv64-linux-gnu g++-riscv64-linux-gnu', cross: 'riscv64-linux-gnu-', llvm: false }
+          - { series: 'latest', arch_slug: s390x, karch: s390, defconfig: defconfig, cc_pkg: 'gcc-s390x-linux-gnu g++-s390x-linux-gnu', cross: 's390x-linux-gnu-', llvm: false }
+          - { series: 'latest', arch_slug: ppc64le, karch: powerpc, defconfig: ppc64le_defconfig, cc_pkg: 'gcc-powerpc64le-linux-gnu g++-powerpc64le-linux-gnu', cross: 'powerpc64le-linux-gnu-', llvm: false }
+          - { series: 'latest', arch_slug: ppc64, karch: powerpc, defconfig: ppc64_defconfig, cc_pkg: 'gcc-powerpc64-linux-gnu g++-powerpc64-linux-gnu', cross: 'powerpc64-linux-gnu-', llvm: false }
+          - { series: 'latest', arch_slug: loongarch64, karch: loongarch, defconfig: loongson3_defconfig, cc_pkg: 'clang llvm lld', cross: '', llvm: true }
+          - { series: 'latest', arch_slug: armv7l, karch: arm, defconfig: multi_v7_defconfig, cc_pkg: 'gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf', cross: 'arm-linux-gnueabihf-', llvm: false }
+          - { series: 'latest', arch_slug: mips64el, karch: mips, defconfig: malta_defconfig, cc_pkg: 'gcc-mips64el-linux-gnuabi64 g++-mips64el-linux-gnuabi64', cross: 'mips64el-linux-gnuabi64-', llvm: false }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Check if series requested
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          wanted=",${{ inputs.upstream_kernels || '6.1,6.6,6.12,latest' }},"
+          if [[ "${wanted}" == *",${{ matrix.series }},"* ]]; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+          fi
+          case "${{ matrix.series }}" in
+            6.1) kver="${{ needs.resolve-meta.outputs.k61 }}" ;;
+            6.6) kver="${{ needs.resolve-meta.outputs.k66 }}" ;;
+            6.12) kver="${{ needs.resolve-meta.outputs.k612 }}" ;;
+            latest) kver="${{ needs.resolve-meta.outputs.klatest }}" ;;
+          esac
+          echo "kver=${kver}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install host & cross-compilation tools
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y build-essential bc bison flex libelf-dev libssl-dev \
+            xz-utils tar curl kmod python3 ${{ matrix.cc_pkg }}
+
+      - name: Cache upstream Linux source tarball
+        if: steps.filter.outputs.run == 'true'
+        id: cache-ksrc
+        uses: actions/cache@v4
+        with:
+          path: .ksrc-cache
+          key: ksrc-${{ steps.filter.outputs.kver }}
+
+      - name: Download & prepare kernel tree (modules_prepare)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          kver="${{ steps.filter.outputs.kver }}"
+          major="${kver%%.*}"
+          mkdir -p .ksrc-cache
+          tarball=".ksrc-cache/linux-${kver}.tar.xz"
+          if [ ! -f "${tarball}" ]; then
+            curl -fsSL "https://cdn.kernel.org/pub/linux/kernel/v${major}.x/linux-${kver}.tar.xz" -o "${tarball}"
+          fi
+          mkdir -p ktree
+          tar -xf "${tarball}" -C ktree --strip-components=1
+
+          kargs=(-C ktree "ARCH=${{ matrix.karch }}" "-j$(nproc)")
+          [ -n "${{ matrix.cross }}" ] && kargs+=("CROSS_COMPILE=${{ matrix.cross }}")
+          [ "${{ matrix.llvm }}" = "true" ] && kargs+=("LLVM=1")
+
+          make "${kargs[@]}" "${{ matrix.defconfig }}"
+          ktree/scripts/config --file ktree/.config --enable MODULES
+          if [ "${{ matrix.arch_slug }}" = "mips64el" ]; then
+            ktree/scripts/config --file ktree/.config --enable 64BIT --enable CPU_MIPS64_R2 --enable CPU_LITTLE_ENDIAN
+          fi
+          make "${kargs[@]}" olddefconfig
+          make "${kargs[@]}" modules_prepare
+
+      - name: Build minder.ko and package hybrid tarball
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          ./scripts/set-version.sh "${{ needs.resolve-meta.outputs.version }}"
+          extra_args=()
+          [ -n "${{ matrix.cross }}" ] && extra_args+=(--cross-compile "${{ matrix.cross }}")
+          if [ "${{ matrix.llvm }}" = "true" ]; then
+            extra_args+=(--llvm --compiler clang)
+          else
+            extra_args+=(--compiler gcc)
+          fi
+          ./scripts/release-helper.sh kmod \
+            --kdir "$PWD/ktree" \
+            --target "upstream-${{ matrix.series }}" \
+            --arch "${{ matrix.arch_slug }}" \
+            --kernel-arch "${{ matrix.karch }}" \
+            "${extra_args[@]}" \
+            --version "${{ needs.resolve-meta.outputs.version }}" \
+            --outdir out-kmod \
+            --formats xz
+
+      - name: Upload upstream multi-arch kmod tarball
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmod-upstream-${{ matrix.series }}-${{ matrix.arch_slug }}
+          path: out-kmod/*.tar.xz
