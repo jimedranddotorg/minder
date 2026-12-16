@@ -21,6 +21,7 @@
 #include <vm/vm_map.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
+#include <sys/rwlock.h>
 #include <vm/vm_pager.h>
 #include <vm/vm_kern.h>
 
@@ -291,7 +292,7 @@ static int bsd_page_rw(struct minder_pal_page_range *pr,
 			memcpy((char *)va + pg_off, p, chunk);
 		else
 			memcpy(p, (const char *)va + pg_off, chunk);
-		pmap_quick_remove_page((vm_offset_t)va);
+		pmap_quick_remove_page((void *)va);
 		if (rc != 0)
 			return -EFAULT;
 

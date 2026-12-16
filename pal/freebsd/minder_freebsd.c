@@ -3,6 +3,8 @@
  * Minder Binder IPC - FreeBSD cdevsw, Linuxulator Compat & Sysctl Driver
  */
 
+#include <sys/types.h>
+#include <sys/ioccom.h>
 #include "minder_pal.h"
 #include "minder_core.h"
 #include "bsd_priv.h"
