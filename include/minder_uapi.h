@@ -15,12 +15,11 @@
 #include <linux/stddef.h>
 #include <linux/stdarg.h>
 #elif defined(_KERNEL) && (defined(__FreeBSD__) || defined(__NetBSD__) || \
-	defined(__OpenBSD__) || defined(__DragonFly__)) && !defined(__cplusplus)
+        defined(__OpenBSD__) || defined(__DragonFly__)) && !defined(__cplusplus)
 #include <sys/types.h>
 #include <sys/stdint.h>
-#include <stddef.h>
-#include <stdbool.h>
-#include <stdarg.h>
+#include <sys/stddef.h>
+#include <sys/stdarg.h>
 #else
 #include <stdint.h>
 #include <stddef.h>
