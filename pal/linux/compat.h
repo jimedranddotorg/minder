@@ -95,14 +95,14 @@ static inline bool minder_list_lru_del(struct list_lru *lru,
 #define MINDER_HAS_SHRINKER_ALLOC 0
 #endif
 
-/* LSM security context APIs: struct lsm_context >= 6.13, cred args >= 6.14 */
+/* LSM security context APIs: struct lsm_context >= 6.13, binder cred args >= 5.16 */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 #define MINDER_HAS_LSM_CONTEXT 1
 #else
 #define MINDER_HAS_LSM_CONTEXT 0
 #endif
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
 #define MINDER_SEC_BINDER_USES_CRED 1
 #else
 #define MINDER_SEC_BINDER_USES_CRED 0
