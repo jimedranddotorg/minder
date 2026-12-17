@@ -8,6 +8,10 @@
 
 %define dkms_name minder
 %define _dkms_src %{_usrsrc}/%{dkms_name}-%{version}
+# rpm-config-SUSE's modulesload generator turns /usr/lib/modules-load.d/minder.conf
+# into "Requires: (kmod(minder.ko) if kernel)". Only minder-kmp provides that,
+# and this package conflicts with minder-kmp, so zypper resorts to removing every kernel.
+%global __requires_exclude ^\\(kmod\\(minder\\.ko\\) if kernel\\)$
 
 Name:           minder-dkms
 Version:        0
