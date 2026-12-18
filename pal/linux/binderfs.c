@@ -548,11 +548,11 @@ void minder_pal_proc_log_destroy(void *handle)
 		if (p_inode) {
 			inode_lock(p_inode);
 			simple_unlink(p_inode, d);
-			d_delete(d);
 			inode_unlock(p_inode);
+		} else {
+			dput(d);
 		}
 		dput(parent);
-		dput(d);
 #endif
 	}
 	kfree(entry);
