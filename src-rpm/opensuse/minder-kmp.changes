@@ -1,4 +1,12 @@
 -------------------------------------------------------------------
+Sun Dec 20 2026 - Günter Graf <grgraf@gmx.de>
+
+- Add "Requires: minder-kmp%{?_isa} = %{version}-%{release}" to
+  minder-kmp-preamble so each KMP subpackage pulls in the base
+  minder-kmp package (99-minder.rules udev rule + modules-load.d
+  autoload).
+
+-------------------------------------------------------------------
 Mon Dec 14 04:10:00 UTC 2026 - James "Jim" Ed Randson <jimedrand@disroot.org>
 
 - Switch primary device and filesystem naming to /dev/minder* and minder with

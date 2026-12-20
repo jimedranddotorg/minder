@@ -1,4 +1,5 @@
 Requires: kernel-%1
+Requires: minder-kmp%{?_isa} = %{version}-%{release}
 Supplements: (kernel-%1 and %{name})
 Provides: minder-kmp-%1 = %{version}
 Obsoletes: minder-kmp-%1 < %{version}
