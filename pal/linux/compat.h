@@ -122,8 +122,13 @@ static inline bool minder_list_lru_del(struct list_lru *lru,
 #define MINDER_HAS_ZAP_PAGE_RANGE_SINGLE 0
 #endif
 
-/* binderfs rename first arg: mnt_idmap >= 6.3, user_namespace < 6.3 */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+/*
+ * binderfs rename first arg: const mnt_idmap >= 7.4, mnt_idmap >= 6.3,
+ * user_namespace < 6.3
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
+typedef const struct mnt_idmap minder_idmap_t;
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
 typedef struct mnt_idmap minder_idmap_t;
 #else
 typedef struct user_namespace minder_idmap_t;
